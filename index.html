@@ -146,7 +146,9 @@
           totalDeg += isNaN(step) ? 0 : step;
           cum.push(totalDeg);
         }
-        return { cum: cum, totalDeg: totalDeg, totalNm: totalDeg * 60 };
+          const directDeg = angDist(pts.at(0), pts.at(pts.length - 1));
+          return { cum: cum, totalDeg: totalDeg, totalNm: directDeg * 60 };
+
       }
 
       function interpolateRouteAtProg(pts, metrics, prog) {
