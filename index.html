@@ -74,6 +74,13 @@
         return isNaN(n) ? 0 : n * 60;
       }
 
+      function formatHHMM(totalMins) {
+        const safe = Math.max(0, Math.round(totalMins));
+        const h = Math.floor(safe / 60);
+        const m = safe % 60;
+        return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+      }
+
       function angDist(a, b) {
         const lat1 = toRad(a.lat), lon1 = toRad(a.lon), lat2 = toRad(b.lat), lon2 = toRad(b.lon);
         const h = Math.pow(Math.sin((lat1 - lat2) / 2), 2) + Math.cos(lat1) * Math.cos(lat2) * Math.pow(Math.sin((lon1 - lon2) / 2), 2);
@@ -130,42 +137,31 @@
         }
         return { path: out, wps: clean };
       }
-      function positionAlongRoute(pts, timeProg, elapMin, tasKts) {
-        if (pts.length < 2) return { p1: pts.at(0), p2: pts.at(1), frac: 0, effectiveProg: 0 };
-
+      function computeRouteMetrics(pts) {
         const cum = new Array();
         cum.push(0);
-
         let totalDeg = 0;
         for (let i = 0; i < pts.length - 1; i++) {
           const step = angDist(pts.at(i), pts.at(i + 1));
           totalDeg += isNaN(step) ? 0 : step;
           cum.push(totalDeg);
         }
-        if (totalDeg <= 0) return { p1: pts.at(0), p2: pts.at(1), frac: 0, effectiveProg: 0 };
+        return { cum: cum, totalDeg: totalDeg, totalNm: totalDeg * 60 };
+      }
 
-        // Convert angular degrees to Nautical Miles (1 degree = 60 NM)
-        const totalNm = totalDeg * 60;
-        let prog = timeProg;
+      function interpolateRouteAtProg(pts, metrics, prog) {
+        if (pts.length < 2 || prog <= 0) return { p1: pts.at(0), p2: pts.at(1), frac: 0 };
+        if (prog >= 1) return { p1: pts.at(pts.length - 2), p2: pts.at(pts.length - 1), frac: 1 };
 
-        // If pilot entered Cruise Speed (TAS in knots) in Column FQ, calculate distance flown
-        if (tasKts > 0 && elapMin > 0 && totalNm > 0) {
-          const flownNm = tasKts * (elapMin / 60) * 0.94;
-          prog = Math.min(Math.max(flownNm / totalNm, 0), 0.99);
-        }
-
-        if (prog <= 0) return { p1: pts.at(0), p2: pts.at(1), frac: 0, effectiveProg: 0 };
-        if (prog >= 1) return { p1: pts.at(pts.length - 2), p2: pts.at(pts.length - 1), frac: 1, effectiveProg: 1 };
-
-        const target = prog * totalDeg;
-        for (let i = 0; i < cum.length - 1; i++) {
-          if (target >= cum.at(i) && target <= cum.at(i + 1)) {
-            const seg = cum.at(i + 1) - cum.at(i);
-            const frac = seg > 0 ? (target - cum.at(i)) / seg : 0;
-            return { p1: pts.at(i), p2: pts.at(i + 1), frac: frac, effectiveProg: prog };
+        const target = prog * metrics.totalDeg;
+        for (let i = 0; i < metrics.cum.length - 1; i++) {
+          if (target >= metrics.cum.at(i) && target <= metrics.cum.at(i + 1)) {
+            const seg = metrics.cum.at(i + 1) - metrics.cum.at(i);
+            const frac = seg > 0 ? (target - metrics.cum.at(i)) / seg : 0;
+            return { p1: pts.at(i), p2: pts.at(i + 1), frac: frac };
           }
         }
-        return { p1: pts.at(pts.length - 2), p2: pts.at(pts.length - 1), frac: 1, effectiveProg: 1 };
+        return { p1: pts.at(pts.length - 2), p2: pts.at(pts.length - 1), frac: 1 };
       }
 
       function drawFlightRoute(pts, wps, depCode, arrCode) {
@@ -220,23 +216,50 @@
             let raw; try { raw = JSON.parse(r.at(21)); } catch (e) { continue; }
             if (!Array.isArray(raw) || raw.length < 2) continue;
 
-            const leftMin = toMins(r.at(13)), elapMin = toMins(r.at(14)), eftMin = toMins(r.at(8));
-            if (leftMin <= 0) continue;
-            const totMin = (elapMin + leftMin) > 0 ? (elapMin + leftMin) : eftMin;
-            if (totMin <= 0) continue;
-            const timeProg = Math.min(Math.max(elapMin / totMin, 0), 1);
+            const leftStr = String(r.at(13) || '').trim();
+            const elapStr = String(r.at(14) || '').trim();
+            if (leftStr.toLowerCase() === 'landed' || elapStr.toLowerCase() === 'landed') continue;
+
+            const leftMin = toMins(leftStr), elapMin = toMins(elapStr), eftMin = toMins(r.at(8));
 
             // Column FQ (0-based index 172): Optional Cruise Speed (TAS in knots)
             const rawTas = r.length > 172 && r.at(172) ? String(r.at(172)).replace(/[^\d.]/g, '') : '';
             const tasKts = parseFloat(rawTas) || 0;
 
-            activeCount++;
-            const flightId = r.at(19) || (r.at(2) + '_' + r.at(6) + '_' + r.at(7));
             const built = curveRoute(raw);
             const pts = built.path, wps = built.wps;
-            const pos = positionAlongRoute(pts, timeProg, elapMin, tasKts);
+            const metrics = computeRouteMetrics(pts);
+            if (metrics.totalDeg <= 0) continue;
 
-            const p1 = pos.p1, p2 = pos.p2, frac = pos.frac, displayProg = pos.effectiveProg;
+            let prog = 0;
+            let displayElapsed = elapStr;
+            let displayLeft = leftStr;
+
+            if (tasKts > 0) {
+              // Speed-based tracking mode: completes at 100% and removes from radar even if Col N > 0
+              const effectiveSpeed = tasKts * 0.94;
+              const flownNm = effectiveSpeed * (Math.max(0, elapMin) / 60);
+              prog = metrics.totalNm > 0 ? Math.min(Math.max(flownNm / metrics.totalNm, 0), 1) : 0;
+
+              if (prog >= 1) continue; // Completed 100% -> goes off radar screen
+
+              const remNm = Math.max(0, metrics.totalNm - flownNm);
+              const remMins = (remNm / effectiveSpeed) * 60;
+              displayElapsed = formatHHMM(elapMin);
+              displayLeft = formatHHMM(remMins);
+            } else {
+              // Standard time-based tracking mode (unchanged)
+              if (leftMin <= 0) continue;
+              const totMin = (elapMin + leftMin) > 0 ? (elapMin + leftMin) : eftMin;
+              if (totMin <= 0) continue;
+              prog = Math.min(Math.max(elapMin / totMin, 0), 1);
+            }
+
+            activeCount++;
+            const flightId = r.at(19) || (r.at(2) + '_' + r.at(6) + '_' + r.at(7));
+            const pos = interpolateRouteAtProg(pts, metrics, prog);
+
+            const p1 = pos.p1, p2 = pos.p2, frac = pos.frac;
             const cLat = p1.lat + (p2.lat - p1.lat) * frac, cLon = p1.lon + (p2.lon - p1.lon) * frac;
             const dLon = toRad(p2.lon - p1.lon);
             const hdg = (toDeg(Math.atan2(Math.sin(dLon) * Math.cos(toRad(p2.lat)), Math.cos(toRad(p1.lat)) * Math.sin(toRad(p2.lat)) - Math.sin(toRad(p1.lat)) * Math.cos(toRad(p2.lat)) * Math.cos(dLon))) + 360) % 360;
@@ -244,7 +267,7 @@
             const speedRow = tasKts > 0 ? `<div class="popup-row"><b>Cruise Speed:</b> ${tasKts} kts (TAS)</div>` : '';
             const icon = L.divIcon({ className: 'plane-icon', html: `<div style="transform: rotate(${hdg - 45}deg);">✈️</div>`, iconSize: new Array(24, 24), iconAnchor: new Array(12, 12) });
             const marker = L.marker(new Array(cLat, cLon), { icon: icon })
-              .bindPopup(`<div class="popup-header">${r.at(2)} • ${r.at(6)} ➔ ${r.at(7)}</div><div class="popup-row"><b>Pilot:</b> ${r.at(1)}</div><div class="popup-row"><b>Aircraft:</b> ${r.at(3)} (${r.at(4)})</div><div class="popup-row"><b>Livery:</b> ${r.at(5)}</div>${speedRow}<div class="popup-row"><b>Elapsed / Left:</b> ${r.at(14)} / ${r.at(13)} (${Math.round(displayProg * 100)}%)</div>`)
+              .bindPopup(`<div class="popup-header">${r.at(2)} • ${r.at(6)} ➔ ${r.at(7)}</div><div class="popup-row"><b>Pilot:</b> ${r.at(1)}</div><div class="popup-row"><b>Aircraft:</b> ${r.at(3)} (${r.at(4)})</div><div class="popup-row"><b>Livery:</b> ${r.at(5)}</div>${speedRow}<div class="popup-row"><b>Elapsed / Left:</b> ${displayElapsed} / ${displayLeft} (${Math.round(prog * 100)}%)</div>`)
               .addTo(planeLayer);
 
             marker.on('click', function() {
