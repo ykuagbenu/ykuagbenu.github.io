@@ -237,7 +237,7 @@
 
             if (tasKts > 0) {
               // Speed-based tracking mode: completes at 100% and removes from radar even if Col N > 0
-              const effectiveSpeed = tasKts * 0.94;
+              const effectiveSpeed = tasKts;
               const flownNm = effectiveSpeed * (Math.max(0, elapMin) / 60);
               prog = metrics.totalNm > 0 ? Math.min(Math.max(flownNm / metrics.totalNm, 0), 1) : 0;
 
