@@ -233,29 +233,10 @@
             const metrics = computeRouteMetrics(pts);
             if (metrics.totalDeg <= 0) continue;
 
-            let prog = 0;
-            let displayElapsed = elapStr;
-            let displayLeft = leftStr;
-
-            if (tasKts > 0) {
-              // Speed-based tracking mode: completes at 100% and removes from radar even if Col N > 0
-              const effectiveSpeed = tasKts;
-              const flownNm = effectiveSpeed * (Math.max(0, elapMin) / 60);
-              prog = metrics.totalNm > 0 ? Math.min(Math.max(flownNm / metrics.totalNm, 0), 1) : 0;
-
-              if (prog >= 1) continue; // Completed 100% -> goes off radar screen
-
-              const remNm = Math.max(0, metrics.totalNm - flownNm);
-              const remMins = (remNm / effectiveSpeed) * 60;
-              displayElapsed = formatHHMM(elapMin);
-              displayLeft = formatHHMM(remMins);
-            } else {
-              // Standard time-based tracking mode (unchanged)
-              if (leftMin <= 0) continue;
-              const totMin = (elapMin + leftMin) > 0 ? (elapMin + leftMin) : eftMin;
-              if (totMin <= 0) continue;
-              prog = Math.min(Math.max(elapMin / totMin, 0), 1);
-            }
+                        if (leftMin <= 0) continue;
+            const totMin = (elapMin + leftMin) > 0 ? (elapMin + leftMin) : eftMin;
+            if (totMin <= 0) continue;
+            const prog = Math.min(Math.max(elapMin / totMin, 0), 1);
 
             activeCount++;
             const flightId = r.at(19) || (r.at(2) + '_' + r.at(6) + '_' + r.at(7));
@@ -269,7 +250,7 @@
             const speedRow = tasKts > 0 ? `<div class="popup-row"><b>Cruise Speed:</b> ${tasKts} kts (TAS)</div>` : '';
             const icon = L.divIcon({ className: 'plane-icon', html: `<div style="transform: rotate(${hdg - 45}deg);">✈️</div>`, iconSize: new Array(24, 24), iconAnchor: new Array(12, 12) });
             const marker = L.marker(new Array(cLat, cLon), { icon: icon })
-              .bindPopup(`<div class="popup-header">${r.at(2)} • ${r.at(6)} ➔ ${r.at(7)}</div><div class="popup-row"><b>Pilot:</b> ${r.at(1)}</div><div class="popup-row"><b>Aircraft:</b> ${r.at(3)} (${r.at(4)})</div><div class="popup-row"><b>Livery:</b> ${r.at(5)}</div>${speedRow}<div class="popup-row"><b>Elapsed / Left:</b> ${displayElapsed} / ${displayLeft} (${Math.round(prog * 100)}%)</div>`)
+              .bindPopup(`<div class="popup-header">${r.at(2)} • ${r.at(6)} ➔ ${r.at(7)}</div><div class="popup-row"><b>Pilot:</b> ${r.at(1)}</div><div class="popup-row"><b>Aircraft:</b> ${r.at(3)} (${r.at(4)})</div><div class="popup-row"><b>Livery:</b> ${r.at(5)}</div>${speedRow}<div class="popup-row"><b>Elapsed / Left:</b> ${elapStr} / ${leftStr} (${Math.round(prog * 100)}%)</div>`)
               .addTo(planeLayer);
 
             marker.on('click', function() {
